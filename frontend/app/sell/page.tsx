@@ -48,8 +48,12 @@ const MAX_LISTING_NAIRA = 1_000_000;
 interface FormFields {
   assetType: string;
   amount: string;
+  /** Optional floor a buyer must meet, in naira. Empty means no minimum. */
+  minAmount: string;
   expiresInHours: number;
 }
+
+const EMPTY_FIELDS: FormFields = { assetType: "", amount: "", minAmount: "", expiresInHours: 24 };
 
 /**
  * Validation errors are held as message keys under `Sell.errors`, not as
@@ -60,11 +64,14 @@ type FieldErrorKey =
   | "amountRequired"
   | "amountPositive"
   | "amountMax"
+  | "minAmountPositive"
+  | "minAmountExceedsTotal"
   | "expiryRequired";
 
 interface FieldErrors {
   assetType?: FieldErrorKey;
   amount?: FieldErrorKey;
+  minAmount?: FieldErrorKey;
   expiresInHours?: FieldErrorKey;
 }
 
@@ -99,6 +106,17 @@ function validate(fields: FormFields): FieldErrors {
     errors.amount = "amountPositive";
   } else if (numericAmount > MAX_LISTING_NAIRA) {
     errors.amount = "amountMax";
+  }
+
+  // The minimum is optional; when set it must be positive and no higher than
+  // the listing total. It is only compared once the total itself is valid.
+  if (fields.minAmount.trim()) {
+    const numericMin = parseFloat(fields.minAmount);
+    if (isNaN(numericMin) || numericMin <= 0) {
+      errors.minAmount = "minAmountPositive";
+    } else if (!errors.amount && numericMin > numericAmount) {
+      errors.minAmount = "minAmountExceedsTotal";
+    }
   }
 
   if (!fields.expiresInHours || fields.expiresInHours < 1) {
@@ -263,11 +281,7 @@ export default function SellPage() {
   const [kycStatus, setKycStatus] = useState<string>("unverified");
   const [kycLoading, setKycLoading] = useState(true);
   const [conversionRate, setConversionRate] = useState<number | null>(getCachedConversionRate());
-  const [fields, setFields] = useState<FormFields>({
-    assetType: "",
-    amount: "",
-    expiresInHours: 24,
-  });
+  const [fields, setFields] = useState<FormFields>(EMPTY_FIELDS);
   const [errors, setErrors]             = useState<FieldErrors>({});
   const [serverError, setServerError]   = useState<ServerError | null>(null);
   const [loading, setLoading]           = useState(false);
@@ -401,6 +415,10 @@ export default function SellPage() {
     // well under 2^53 (capped at ₦1,000,000).
     const amountNaira = parseFloat(fields.amount);
     const amount = Number(toStroops(amountNaira));
+    // Sent in the same unit as `amount`, and only when the seller set one.
+    const minAmount = fields.minAmount.trim()
+      ? Number(toStroops(parseFloat(fields.minAmount)))
+      : undefined;
     // One key per submit, reused if the order has to be queued, so a request
     // that did reach the server is never listed twice when the queue replays it.
     const idempotencyKey = newIdempotencyKey();
@@ -411,11 +429,12 @@ export default function SellPage() {
         assetType: fields.assetType,
         amount,
         amountNaira,
+        ...(minAmount !== undefined && { minAmount }),
         expiresInHours: fields.expiresInHours,
       });
       setFlushedCount(null);
       setQueuedNotice(notice);
-      setFields({ assetType: "", amount: "", expiresInHours: 24 });
+      setFields(EMPTY_FIELDS);
     }
 
     if (!window.navigator.onLine) {
@@ -436,6 +455,7 @@ export default function SellPage() {
         body: JSON.stringify({
           assetType: fields.assetType,
           amount,
+          ...(minAmount !== undefined && { minAmount }),
           expiresInHours: fields.expiresInHours,
         }),
       });
@@ -634,6 +654,31 @@ export default function SellPage() {
               {t("conversionPreview", { amount: usdcPreview })}
             </p>
           )}
+        </Field>
+
+        {/* Minimum trade amount */}
+        <Field
+          id="minAmount"
+          label={t("minAmountLabel")}
+          hint={t("minAmountHint")}
+          error={fieldError(errors.minAmount)}
+        >
+          <CurrencyInput
+            id="minAmount"
+            name="minAmount"
+            value={fields.minAmount}
+            decimalPlaces={0}
+            onChange={(val) => {
+              setFields((prev) => ({ ...prev, minAmount: val ? String(val) : "" }));
+              if (errors.minAmount) setErrors((prev) => ({ ...prev, minAmount: undefined }));
+              if (serverError) setServerError(null);
+            }}
+            disabled={loading || kycBlocked}
+            aria-label={t("minAmountLabel")}
+            aria-describedby={errors.minAmount ? "minAmount-error" : undefined}
+            aria-invalid={errors.minAmount ? "true" : undefined}
+            placeholder="100"
+          />
         </Field>
 
         {/* Expiry */}
